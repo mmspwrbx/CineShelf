@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Star, Plus, Trash2, Heart, Loader2 } from 'lucide-react';
 import type { LibraryMovie } from '../types';
+import { useTVMazeEpisodes } from '../services/useTVMazeEpisodes';
 import { t } from '../services/translations';
 import type { Language } from '../services/translations';
 
@@ -8,8 +9,8 @@ interface DvdDetailModalProps {
   movie: LibraryMovie;
   language: Language;
   onClose: () => void;
-  onSave: (updatedMovie: LibraryMovie) => void;
-  onDelete: (id: string) => void;
+  onSave: (updatedMovie: LibraryMovie) => boolean;
+  onDelete: (id: string) => boolean;
 }
 
 export const DvdDetailModal: React.FC<DvdDetailModalProps> = ({
@@ -43,9 +44,7 @@ export const DvdDetailModal: React.FC<DvdDetailModalProps> = ({
   const [episodeRatings, setEpisodeRatings] = useState<Record<string, number>>(movie.review.episodeRatings || {});
   const [episodeHoverRating, setEpisodeHoverRating] = useState(0);
 
-  // TVMaze Live Episode List Sync States
-  const [episodesList, setEpisodesList] = useState<{ season: number; number: number; name: string }[]>([]);
-  const [loadingEpisodes, setLoadingEpisodes] = useState(false);
+  const { episodesList, loadingEpisodes } = useTVMazeEpisodes(isSeries && metadata.source === 'tvmaze' ? metadata.id : null);
 
   // 3D Animation state
   const [isAnimOpen, setIsAnimOpen] = useState(false);
@@ -59,52 +58,15 @@ export const DvdDetailModal: React.FC<DvdDetailModalProps> = ({
     return () => clearTimeout(timer);
   }, []);
 
-  // Sync episodes on mount for TVMaze series
-  useEffect(() => {
-    if (isSeries && metadata.source === 'tvmaze') {
-      const rawId = metadata.id.replace('tvmaze-', '');
-      let active = true;
-      
-      Promise.resolve().then(() => {
-        if (active) setLoadingEpisodes(true);
-      });
-
-      fetch(`https://api.tvmaze.com/shows/${rawId}/episodes`)
-        .then((res) => {
-          if (!res.ok) throw new Error();
-          return res.json();
-        })
-        .then((data) => {
-          if (active && Array.isArray(data)) {
-            setEpisodesList(
-              data.map((ep: { season: number; number: number; name?: string }) => ({
-                season: ep.season,
-                number: ep.number,
-                name: ep.name || `Episode ${ep.number}`,
-              }))
-            );
-          }
-        })
-        .catch((err) => console.error('Failed to fetch dynamic episodes list from TVMaze', err))
-        .finally(() => {
-          if (active) setLoadingEpisodes(false);
-        });
-
-      return () => {
-        active = false;
-      };
-    }
-  }, [isSeries, metadata.id, metadata.source]);
-
   // Compute total seasons
   const computedSeasonsCount = episodesList.length > 0 
-    ? Math.max(...episodesList.map((ep) => ep.season)) 
+    ? episodesList.reduce((latest, episode) => Math.max(latest, episode.season), 0)
     : totalSeasons;
 
   // Filter episodes for active season
   const activeSeasonEpisodes = episodesList.length > 0
     ? episodesList.filter((ep) => ep.season === selectedSeason)
-    : [...Array(totalEpisodes)].map((_, idx) => ({
+    : Array.from({ length: Math.min(totalEpisodes, 1000) }, (_, idx) => ({
         season: selectedSeason,
         number: idx + 1,
         name: `Episode ${idx + 1}`
@@ -136,7 +98,7 @@ export const DvdDetailModal: React.FC<DvdDetailModalProps> = ({
     const finalSeasons = episodesList.length > 0 ? computedSeasonsCount : totalSeasons;
     const finalEpisodes = episodesList.length > 0 ? episodesList.length : totalEpisodes;
 
-    onSave({
+    const saved = onSave({
       ...movie,
       status,
       tags,
@@ -157,12 +119,11 @@ export const DvdDetailModal: React.FC<DvdDetailModalProps> = ({
         episodeRatings,
       },
     });
-    handleClose();
+    if (saved) handleClose();
   };
 
   const handleDelete = () => {
-    if (confirm(t('deleteConfirm', language))) {
-      onDelete(movie.id);
+    if (confirm(t('deleteConfirm', language)) && onDelete(movie.id)) {
       handleClose();
     }
   };
@@ -503,7 +464,7 @@ export const DvdDetailModal: React.FC<DvdDetailModalProps> = ({
                           }}
                           className="stark-input px-3 py-1.5 rounded-none text-sm cursor-pointer font-mono uppercase"
                         >
-                          {[...Array(computedSeasonsCount)].map((_, idx) => (
+                          {Array.from({ length: Math.min(computedSeasonsCount, 1000) }, (_, idx) => (
                             <option key={idx + 1} value={idx + 1}>
                               SEASON {idx + 1}
                             </option>

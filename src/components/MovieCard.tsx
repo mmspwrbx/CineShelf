@@ -145,7 +145,7 @@ export const MovieCard: React.FC<MovieCardProps> = ({
                 {review.episodeRatings && Object.keys(review.episodeRatings).filter(key => (review.episodeRatings?.[key] || 0) > 0).length > 0 && (
                   <div className="flex gap-1 overflow-x-auto pb-1 scrollbar-none snap-x text-[8px] font-semibold text-white select-none whitespace-nowrap">
                     {Object.entries(review.episodeRatings)
-                      .filter(([_, rate]) => rate > 0)
+                      .filter(([, rate]) => rate > 0)
                       .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: 'base' }))
                       .map(([epKey, rate]) => (
                         <span

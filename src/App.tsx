@@ -1,6 +1,8 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Plus, Film, BarChart3, Settings as SettingsIcon, AlertCircle, BookOpen } from 'lucide-react';
 import { storage } from './services/storage';
+import { movieApi } from './services/movieApi';
+import { createWelcomePack } from './services/welcomePack';
 import type { LibraryMovie, MovieMetadata, ApiSettings } from './types';
 import { t } from './services/translations';
 
@@ -17,7 +19,8 @@ import { SettingsPanel } from './components/SettingsPanel';
 function App() {
   // Global React States
   const [movies, setMovies] = useState<LibraryMovie[]>(() => storage.getMovies());
-  const [settings, setSettings] = useState<ApiSettings>(storage.getSettings());
+  const currentMovies = useRef(movies);
+  const [settings, setSettings] = useState<ApiSettings>(storage.getSettings);
   const [activeTab, setActiveTab] = useState<'library' | 'stats' | 'settings'>('library');
 
   // Modal Visibility States
@@ -29,102 +32,84 @@ function App() {
   const [selectedStatus, setSelectedStatus] = useState<'all' | 'watched' | 'watching' | 'plan-to-watch'>('all');
   const [selectedGenre, setSelectedGenre] = useState('');
   const [sortBy, setSortBy] = useState<'dateAdded' | 'rating' | 'title' | 'year' | 'custom'>('dateAdded');
-  const [viewMode, setViewMode] = useState<'grid' | 'dvd'>(() => {
-    return (localStorage.getItem('cineshelf_view_mode') as 'grid' | 'dvd') || 'grid';
-  });
+  const [viewMode, setViewMode] = useState(storage.getViewMode);
 
   const handleSetViewMode = (mode: 'grid' | 'dvd') => {
     setViewMode(mode);
-    localStorage.setItem('cineshelf_view_mode', mode);
+    try {
+      storage.saveViewMode(mode);
+    } catch (error) {
+      console.error('Failed to save the view mode', error);
+    }
   };
 
-  const [hasSyncedTvmaze, setHasSyncedTvmaze] = useState(false);
+  const persistMovies = useCallback((updatedList: LibraryMovie[]) => {
+    storage.saveMovies(updatedList);
+    currentMovies.current = updatedList;
+    setMovies(updatedList);
+  }, []);
 
-
-  // Background Auto-sync real seasons/episodes counts from TVMaze
+  const syncedMetadata = useRef(new WeakSet<MovieMetadata>());
   useEffect(() => {
-    if (movies.length === 0 || hasSyncedTvmaze) return;
-
-    // Robust filter matching undefined, null, missing, 1, or 10
-    const tvmazeMoviesToSync = movies.filter(
-      (m) =>
-        m.metadata.source === 'tvmaze' &&
-        (!m.metadata.seasons || m.metadata.seasons === 1) &&
-        (!m.metadata.episodes || m.metadata.episodes === 10)
+    const pending = movies.filter(({ metadata }) =>
+      metadata.source === 'tvmaze' &&
+      (!metadata.seasons || !metadata.episodes || (metadata.seasons === 1 && metadata.episodes === 10)) &&
+      !syncedMetadata.current.has(metadata)
     );
+    if (!pending.length) return;
 
-    if (tvmazeMoviesToSync.length === 0) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const syncNext = (index: number) => {
+      const movie = pending[index];
+      if (!movie || controller.signal.aborted) return;
+      timer = setTimeout(async () => {
+        const { metadata } = movie;
+        try {
+          const episodes = await movieApi.getTVMazeEpisodes(metadata.id, controller.signal);
+          if (controller.signal.aborted) return;
 
-    let active = true;
-    Promise.resolve().then(() => {
-      if (active) setHasSyncedTvmaze(true);
-    });
-
-    console.log(`[CineShelf] Starting background TVMaze sync for ${tvmazeMoviesToSync.length} shows:`, tvmazeMoviesToSync.map(m => m.metadata.title));
-
-    const syncNext = async (index: number) => {
-      if (!active) return;
-      if (index >= tvmazeMoviesToSync.length) return;
-      const movie = tvmazeMoviesToSync[index];
-      const rawId = movie.metadata.id.replace('tvmaze-', '');
-
-      console.log(`[CineShelf] Syncing episodes count for: "${movie.metadata.title}" (ID: ${rawId})`);
-      try {
-        const res = await fetch(`https://api.tvmaze.com/shows/${rawId}/episodes`);
-        if (res.ok) {
-          const episodes = await res.json();
-          if (active && Array.isArray(episodes) && episodes.length > 0) {
-            const realEpisodes = episodes.length;
-            const realSeasons = Math.max(...episodes.map((ep: { season?: number }) => ep.season || 1));
-
-            console.log(`[CineShelf] Successfully resolved: "${movie.metadata.title}" -> ${realSeasons} Seasons, ${realEpisodes} Episodes`);
-            setMovies((currentMovies) => {
-              const updated = currentMovies.map((m) => {
-                if (m.id === movie.id) {
-                  return {
-                    ...m,
-                    metadata: {
-                      ...m.metadata,
-                      seasons: realSeasons,
-                      episodes: realEpisodes,
-                    },
-                  };
-                }
-                return m;
-              });
-              storage.saveMovies(updated);
-              return updated;
-            });
+          syncedMetadata.current.add(metadata);
+          const seasons = episodes.reduce((latest, episode) => Math.max(latest, episode.season), 0);
+          const latestMovies = currentMovies.current;
+          if (episodes.length && latestMovies.includes(movie) &&
+              (metadata.seasons !== seasons || metadata.episodes !== episodes.length)) {
+            const updatedMetadata = { ...metadata, seasons, episodes: episodes.length };
+            syncedMetadata.current.add(updatedMetadata);
+            persistMovies(latestMovies.map((item) => item === movie ? { ...item, metadata: updatedMetadata } : item));
+            return;
           }
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          syncedMetadata.current.add(metadata);
+          console.warn('Failed to sync episodes for', metadata.title, error);
         }
-      } catch (err) {
-        console.warn('Failed to background sync episodes for', movie.metadata.title, err);
-      }
-
-      if (active) {
-        setTimeout(() => syncNext(index + 1), 800);
-      }
+        syncNext(index + 1);
+      }, 800);
     };
-
     syncNext(0);
 
     return () => {
-      active = false;
+      controller.abort();
+      clearTimeout(timer);
     };
+  }, [movies, persistMovies]);
 
-    syncNext(0);
-  }, [movies, hasSyncedTvmaze]);
-
-  // Sync Library Changes to Storage
   const handleUpdateMoviesList = (updatedList: LibraryMovie[]) => {
-    setMovies(updatedList);
-    storage.saveMovies(updatedList);
+    try {
+      persistMovies(updatedList);
+      return true;
+    } catch (error) {
+      console.error('Failed to save the CineShelf library', error);
+      alert(t('storageWriteError', settings.language));
+      return false;
+    }
   };
 
   // Add Movie
   const handleAddMovie = (metadata: MovieMetadata, status: 'watched' | 'watching' | 'plan-to-watch') => {
-    // Avoid double-adding
-    if (movies.some((m) => m.metadata.id === metadata.id)) {
+    const latestMovies = currentMovies.current;
+    if (latestMovies.some((m) => m.metadata.id === metadata.id || m.id === metadata.id)) {
       alert(`"${metadata.title}" ${t('doubleAddWarning', settings.language)}`);
       return;
     }
@@ -144,25 +129,34 @@ function App() {
       },
     };
 
-    const newList = [newMovie, ...movies];
+    const newList = [newMovie, ...latestMovies];
     handleUpdateMoviesList(newList);
   };
 
   // Save / Update movie details from Modal
   const handleSaveMovieDetails = (updatedMovie: LibraryMovie) => {
-    const updatedList = movies.map((m) => (m.id === updatedMovie.id ? updatedMovie : m));
-    handleUpdateMoviesList(updatedList);
+    const updatedList = currentMovies.current.map((movie) => {
+      if (movie.id !== updatedMovie.id) return movie;
+      // Keep newly synced counts when the modal saved its original values.
+      if (selectedMovie && movie.metadata !== selectedMovie.metadata &&
+          updatedMovie.metadata.seasons === (selectedMovie.metadata.seasons || 1) &&
+          updatedMovie.metadata.episodes === (selectedMovie.metadata.episodes || 10)) {
+        return { ...updatedMovie, metadata: { ...movie.metadata, isSeries: updatedMovie.metadata.isSeries } };
+      }
+      return updatedMovie;
+    });
+    return handleUpdateMoviesList(updatedList);
   };
 
   // Delete movie
   const handleDeleteMovie = (id: string) => {
-    const updatedList = movies.filter((m) => m.id !== id);
-    handleUpdateMoviesList(updatedList);
+    const updatedList = currentMovies.current.filter((m) => m.id !== id);
+    return handleUpdateMoviesList(updatedList);
   };
 
   // Fast Toggle Favorite
   const handleToggleFavorite = (id: string) => {
-    const updatedList = movies.map((m) => {
+    const updatedList = currentMovies.current.map((m) => {
       if (m.id === id) {
         return {
           ...m,
@@ -176,23 +170,16 @@ function App() {
 
   // Reorder movies (for Custom Order sort mode)
   const handleReorderMovies = (draggedId: string, targetId: string, position: 'before' | 'after' = 'before') => {
-    setMovies((currentMovies) => {
-      const draggedIdx = currentMovies.findIndex((m) => m.id === draggedId);
-      const targetIdx = currentMovies.findIndex((m) => m.id === targetId);
-      if (draggedIdx === -1 || targetIdx === -1 || draggedIdx === targetIdx) return currentMovies;
+    const latestMovies = currentMovies.current;
+    const draggedIdx = latestMovies.findIndex((m) => m.id === draggedId);
+    const targetIdx = latestMovies.findIndex((m) => m.id === targetId);
+    if (draggedIdx === -1 || targetIdx === -1 || draggedIdx === targetIdx) return;
 
-      const updated = [...currentMovies];
-      const [draggedMovie] = updated.splice(draggedIdx, 1);
-      
-      let newTargetIdx = updated.findIndex((m) => m.id === targetId);
-      if (position === 'after') {
-        newTargetIdx += 1;
-      }
-      updated.splice(newTargetIdx, 0, draggedMovie);
-
-      storage.saveMovies(updated);
-      return updated;
-    });
+    const updated = [...latestMovies];
+    const [draggedMovie] = updated.splice(draggedIdx, 1);
+    const insertionIndex = updated.findIndex((m) => m.id === targetId) + (position === 'after' ? 1 : 0);
+    updated.splice(insertionIndex, 0, draggedMovie);
+    handleUpdateMoviesList(updated);
   };
 
   // Drag states for Grid view reordering
@@ -249,29 +236,34 @@ function App() {
 
   // Update Settings
   const handleSaveSettings = (newSettings: ApiSettings) => {
-    setSettings(newSettings);
-    storage.saveSettings(newSettings);
+    try {
+      storage.saveSettings(newSettings);
+      setSettings(newSettings);
+      return true;
+    } catch (error) {
+      console.error('Failed to save the CineShelf settings', error);
+      alert(t('storageWriteError', newSettings.language));
+      return false;
+    }
   };
 
   // Import Database JSON
-  const handleImportDatabase = (importedMovies: LibraryMovie[]) => {
-    if (movies.length > 0) {
-      if (confirm(t('mergeConfirm', settings.language))) {
-        handleUpdateMoviesList(importedMovies);
-      } else {
-        const existingIds = new Set(movies.map((m) => m.metadata.id));
-        const uniqueImported = importedMovies.filter((m) => !existingIds.has(m.metadata.id));
-        handleUpdateMoviesList([...movies, ...uniqueImported]);
-      }
-    } else {
-      handleUpdateMoviesList(importedMovies);
+  const handleImportDatabase = (importedMovies: LibraryMovie[], allowReplace = true) => {
+    const latestMovies = currentMovies.current;
+    if (!latestMovies.length || (allowReplace && confirm(t('mergeConfirm', settings.language)))) {
+      return handleUpdateMoviesList(importedMovies);
     }
+    const existingIds = new Set(latestMovies.map((movie) => movie.id));
+    const existingMetadataIds = new Set(latestMovies.map((movie) => movie.metadata.id));
+    const uniqueImported = importedMovies.filter((movie) =>
+      !existingIds.has(movie.id) && !existingMetadataIds.has(movie.metadata.id)
+    );
+    return handleUpdateMoviesList([...latestMovies, ...uniqueImported]);
   };
 
   // Reset Storage Database
   const handleResetDatabase = () => {
-    localStorage.removeItem('cineshelf_library_movies');
-    setMovies([]);
+    return handleUpdateMoviesList([]);
   };
 
   // Memoize full unique genres in library
@@ -347,7 +339,7 @@ function App() {
               {/* Pitch black background box */}
               <rect width="100" height="100" fill="#000000"/>
               {/* Crisp stark white outer border frame */}
-              <rect x="8" y="8" width="84" height="84" fill="none" stroke="#ffffff" stroke-width="3"/>
+              <rect x="8" y="8" width="84" height="84" fill="none" stroke="#ffffff" strokeWidth="3"/>
               {/* Left film strip sprocket grids */}
               <rect x="16" y="16" width="8" height="8" fill="#ffffff"/>
               <rect x="16" y="34" width="8" height="8" fill="#ffffff"/>
@@ -359,8 +351,8 @@ function App() {
               <rect x="76" y="52" width="8" height="8" fill="#ffffff"/>
               <rect x="76" y="70" width="8" height="8" fill="#ffffff"/>
               {/* Center C/S stenciled layout */}
-              <rect x="34" y="24" width="32" height="52" fill="none" stroke="#ffffff" stroke-width="3"/>
-              <line x1="34" y1="50" x2="66" y2="50" stroke="#ffffff" stroke-width="3"/>
+              <rect x="34" y="24" width="32" height="52" fill="none" stroke="#ffffff" strokeWidth="3"/>
+              <line x1="34" y1="50" x2="66" y2="50" stroke="#ffffff" strokeWidth="3"/>
             </svg>
             <div>
               <h1 className="text-lg font-bold font-display tracking-widest text-white uppercase m-0 leading-none">
@@ -480,7 +472,7 @@ function App() {
                   </button>
 
                   <button
-                    onClick={() => handleImportDatabase(storage.getMovies())}
+                    onClick={() => handleImportDatabase(createWelcomePack(), false)}
                     className="stark-btn px-6 py-3 font-mono text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer rounded-none"
                   >
                     <AlertCircle className="h-4 w-4" />
@@ -538,6 +530,7 @@ function App() {
             onSaveSettings={handleSaveSettings}
             movies={movies}
             onImportMovies={handleImportDatabase}
+            onPreloadMovies={() => handleImportDatabase(createWelcomePack(), false)}
             onResetLibrary={handleResetDatabase}
           />
         )}

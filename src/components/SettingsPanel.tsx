@@ -1,17 +1,17 @@
 import React, { useState, useRef } from 'react';
 import type { ApiSettings, LibraryMovie } from '../types';
 import { storage } from '../services/storage';
-import { CURATED_LOCAL_MOVIES } from '../services/movieApi';
 import { Settings, Key, Download, Upload, Trash2, CheckCircle2, AlertTriangle, Play } from 'lucide-react';
 import { t } from '../services/translations';
 import type { Language } from '../services/translations';
 
 interface SettingsPanelProps {
   settings: ApiSettings;
-  onSaveSettings: (settings: ApiSettings) => void;
+  onSaveSettings: (settings: ApiSettings) => boolean;
   movies: LibraryMovie[];
-  onImportMovies: (movies: LibraryMovie[]) => void;
-  onResetLibrary: () => void;
+  onImportMovies: (movies: LibraryMovie[]) => boolean;
+  onPreloadMovies: () => boolean;
+  onResetLibrary: () => boolean;
 }
 
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({
@@ -19,6 +19,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onSaveSettings,
   movies,
   onImportMovies,
+  onPreloadMovies,
   onResetLibrary,
 }) => {
   const [tmdbKey, setTmdbKey] = useState(settings.tmdbApiKey);
@@ -47,13 +48,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   const handleSaveConfig = (e: React.FormEvent) => {
     e.preventDefault();
-    onSaveSettings({
+    const saved = onSaveSettings({
       tmdbApiKey: tmdbKey.trim(),
       omdbApiKey: omdbKey.trim(),
       activeEngine: activeEngines[0] || 'tvmaze',
       activeEngines,
       language,
     });
+    if (!saved) return;
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 3000);
   };
@@ -77,12 +79,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
 
+    setImportSuccess(false);
+    setImportError('');
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
         const text = event.target?.result as string;
         const imported = storage.importLibrary(text);
-        onImportMovies(imported);
+        if (!onImportMovies(imported)) return;
         setImportSuccess(true);
         setImportError('');
         setTimeout(() => setImportSuccess(false), 3000);
@@ -90,28 +94,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         setImportError(err instanceof Error ? err.message : 'Invalid backup JSON file.');
       }
     };
+    reader.onerror = () => setImportError(t('backupReadError', language));
     reader.readAsText(file);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handlePreloadWelcomePack = () => {
-    if (confirm(t('preloadSeedConfirm', language))) {
-      const welcomeMovies: LibraryMovie[] = CURATED_LOCAL_MOVIES.map((meta, idx) => ({
-        id: meta.id,
-        metadata: meta,
-        review: {
-          rating: idx === 0 ? 10 : idx === 3 ? 9 : 8,
-          reviewText: `This is a preloaded critique of ${meta.title}. A stunning cinematic achievement with a strong performance from the lead cast. Truly a masterpiece!`,
-          watchDate: new Date(Date.now() - idx * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-          watchCount: 1,
-          favorite: idx < 3,
-          notes: 'Added via Welcome Pack pre-loads.'
-        },
-        status: idx === 8 ? 'watching' : idx === 9 ? 'plan-to-watch' : 'watched',
-        tags: meta.genre.map(g => g.toLowerCase())
-      }));
-
-      onImportMovies(welcomeMovies);
+    if (confirm(t('preloadSeedConfirm', language)) && onPreloadMovies()) {
+      setImportError('');
       setImportSuccess(true);
       setTimeout(() => setImportSuccess(false), 3000);
     }
@@ -381,8 +371,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           <button
             type="button"
             onClick={() => {
-              if (confirm(t('factoryResetConfirm', language))) {
-                onResetLibrary();
+              if (confirm(t('factoryResetConfirm', language)) && onResetLibrary()) {
                 setSaveSuccess(true);
                 setTimeout(() => setSaveSuccess(false), 3000);
               }

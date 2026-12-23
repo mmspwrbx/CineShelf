@@ -131,6 +131,9 @@ export const translations: Record<string, Record<Language, string>> = {
   factoryResetBtn: { en: 'WIPE CACHE', ru: 'ОЧИСТИТЬ КЭШ' },
   factoryResetConfirm: { en: 'WARNING: THIS IS IRREVERSIBLE! Are you absolutely sure you want to delete your entire movie database library?', ru: 'ВНИМАНИЕ: ЭТО НЕОБРАТИМО! Вы абсолютно уверены, что хотите полностью стереть библиотеку фильмов?' },
   mergeConfirm: { en: 'Would you like to completely replace your current database? Click OK to overwrite, or Cancel to merge imported movies into your existing library.', ru: 'Хотите полностью перезаписать текущую базу данных? Нажмите ОК для замены, или Отмена для слияния импортированных фильмов с вашим каталогом.' },
+  storageWriteError: { en: 'Changes could not be saved. Check that browser storage is available and has free space.', ru: 'Не удалось сохранить изменения. Проверьте, что хранилище браузера доступно и в нём есть свободное место.' },
+  backupReadError: { en: 'Could not read the backup file.', ru: 'Не удалось прочитать файл резервной копии.' },
+  searchRequestError: { en: 'Could not load search results. Check your connection and API settings.', ru: 'Не удалось загрузить результаты. Проверьте подключение и настройки API.' },
   doubleAddWarning: { en: 'is already in your library.', ru: 'уже добавлено в вашу библиотеку.' },
 
   // Series Tracker Keys

@@ -71,7 +71,7 @@ export const LibraryFilters: React.FC<LibraryFiltersProps> = ({
             <span className="text-xs text-gray-400 font-mono uppercase">{t('sortLabel', language)}</span>
             <select
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
+              onChange={(e) => setSortBy(e.target.value as LibraryFiltersProps['sortBy'])}
               className="stark-input px-3 py-1.5 rounded-none text-xs font-mono cursor-pointer uppercase"
             >
               <option value="dateAdded">{t('sortRecentlyAdded', language)}</option>

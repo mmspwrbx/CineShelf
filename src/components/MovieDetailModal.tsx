@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { X, Star, Calendar, Clock, Film, Plus, Trash2, Heart, Loader2 } from 'lucide-react';
 import type { LibraryMovie } from '../types';
+import { useTVMazeEpisodes } from '../services/useTVMazeEpisodes';
 import { t } from '../services/translations';
 import type { Language } from '../services/translations';
 
@@ -8,8 +9,8 @@ interface MovieDetailModalProps {
   movie: LibraryMovie;
   language: Language;
   onClose: () => void;
-  onSave: (updatedMovie: LibraryMovie) => void;
-  onDelete: (id: string) => void;
+  onSave: (updatedMovie: LibraryMovie) => boolean;
+  onDelete: (id: string) => boolean;
 }
 
 export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
@@ -43,45 +44,17 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   const [episodeRatings, setEpisodeRatings] = useState<Record<string, number>>(movie.review.episodeRatings || {});
   const [episodeHoverRating, setEpisodeHoverRating] = useState(0);
 
-  // TVMaze Live Episode List Sync States
-  const [episodesList, setEpisodesList] = useState<{ season: number; number: number; name: string }[]>([]);
-  const [loadingEpisodes, setLoadingEpisodes] = useState(false);
-
-  // Dynamic episodes fetch on mount for TVMaze series
-  useEffect(() => {
-    if (isSeries && metadata.source === 'tvmaze') {
-      const rawId = metadata.id.replace('tvmaze-', '');
-      setLoadingEpisodes(true);
-      fetch(`https://api.tvmaze.com/shows/${rawId}/episodes`)
-        .then((res) => {
-          if (!res.ok) throw new Error();
-          return res.json();
-        })
-        .then((data) => {
-          if (Array.isArray(data)) {
-            setEpisodesList(
-              data.map((ep) => ({
-                season: ep.season,
-                number: ep.number,
-                name: ep.name || `Episode ${ep.number}`,
-              }))
-            );
-          }
-        })
-        .catch((err) => console.error('Failed to fetch dynamic episodes list from TVMaze', err))
-        .finally(() => setLoadingEpisodes(false));
-    }
-  }, [isSeries, metadata.id, metadata.source]);
+  const { episodesList, loadingEpisodes } = useTVMazeEpisodes(isSeries && metadata.source === 'tvmaze' ? metadata.id : null);
 
   // Compute total seasons from active episode list or fallback
   const computedSeasonsCount = episodesList.length > 0 
-    ? Math.max(...episodesList.map((ep) => ep.season)) 
+    ? episodesList.reduce((latest, episode) => Math.max(latest, episode.season), 0)
     : totalSeasons;
 
   // Filter episodes for the currently viewed season
   const activeSeasonEpisodes = episodesList.length > 0
     ? episodesList.filter((ep) => ep.season === selectedSeason)
-    : [...Array(totalEpisodes)].map((_, idx) => ({
+    : Array.from({ length: Math.min(totalEpisodes, 1000) }, (_, idx) => ({
         season: selectedSeason,
         number: idx + 1,
         name: `Episode ${idx + 1}`
@@ -109,7 +82,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     const finalSeasons = episodesList.length > 0 ? computedSeasonsCount : totalSeasons;
     const finalEpisodes = episodesList.length > 0 ? episodesList.length : totalEpisodes;
 
-    onSave({
+    const saved = onSave({
       ...movie,
       status,
       tags,
@@ -130,7 +103,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
         episodeRatings,
       },
     });
-    onClose();
+    if (saved) onClose();
   };
 
   return (
@@ -266,7 +239,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                         }}
                         className="stark-input px-1.5 py-1.5 rounded-none text-[11px] w-full cursor-pointer font-mono uppercase text-center"
                       >
-                        {[...Array(computedSeasonsCount)].map((_, idx) => (
+                        {Array.from({ length: Math.min(computedSeasonsCount, 1000) }, (_, idx) => (
                           <option key={idx + 1} value={idx + 1}>
                             S{idx + 1}
                           </option>
@@ -425,12 +398,12 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                 <label className="text-[9px] uppercase tracking-widest text-gray-500 font-mono font-bold block">{t('statusLabel', language)}</label>
                 <select
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as any)}
+                  onChange={(e) => setStatus(e.target.value as LibraryMovie['status'])}
                   className="stark-input px-2.5 py-2 rounded-none text-xs w-full cursor-pointer font-mono uppercase"
                 >
-                  <option value="watched">{t('tabWatched', language).replace(/[\[\]]/g, '')}</option>
-                  <option value="watching">{t('tabWatching', language).replace(/[\[\]]/g, '')}</option>
-                  <option value="plan-to-watch">{t('tabPlan', language).replace(/[\[\]]/g, '')}</option>
+                  <option value="watched">{t('tabWatched', language).slice(1, -1)}</option>
+                  <option value="watching">{t('tabWatching', language).slice(1, -1)}</option>
+                  <option value="plan-to-watch">{t('tabPlan', language).slice(1, -1)}</option>
                 </select>
               </div>
 
@@ -541,8 +514,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
           <div className="flex items-center justify-between border-t border-white/15 pt-4 mt-4 md:pr-6">
             <button
               onClick={() => {
-                if (confirm(t('deleteConfirm', language))) {
-                  onDelete(movie.id);
+                if (confirm(t('deleteConfirm', language)) && onDelete(movie.id)) {
                   onClose();
                 }
               }}

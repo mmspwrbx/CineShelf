@@ -1,7 +1,44 @@
 import type { MovieMetadata, ApiSettings } from '../types';
 
+export interface TVMazeEpisode {
+  season: number;
+  number: number;
+  name: string;
+}
+
+interface TVMazeShow {
+  id: number;
+  name: string;
+  premiered: string | null;
+  runtime: number | null;
+  genres: string[];
+  summary: string | null;
+  image: { medium?: string; original?: string } | null;
+  rating: { average: number | null };
+  _embedded?: { cast?: { person: { name: string } }[] };
+}
+
+interface TmdbMovie {
+  id: number;
+  title: string;
+  release_date?: string;
+  overview?: string;
+  poster_path?: string | null;
+  vote_average?: number;
+  runtime?: number | null;
+  genres?: { name: string }[];
+  credits?: { crew?: { name: string; job: string }[]; cast?: { name: string }[] };
+}
+
+interface OmdbSearchItem {
+  imdbID: string;
+  Title: string;
+  Year: string;
+  Poster: string;
+}
+
 // Helper to strip HTML tags from TVMaze summaries
-const stripHtml = (html: string): string => {
+const stripHtml = (html: string | null): string => {
   if (!html) return '';
   return html.replace(/<\/?[^>]+(>|$)/g, '');
 };
@@ -155,7 +192,8 @@ export const movieApi = {
   async searchMovies(
     query: string,
     settings: ApiSettings,
-    overrideEngines?: ('tvmaze' | 'tmdb' | 'omdb')[]
+    overrideEngines?: ApiSettings['activeEngines'],
+    signal?: AbortSignal
   ): Promise<MovieMetadata[]> {
     const trimmed = query.trim();
     if (!trimmed) return [];
@@ -168,41 +206,26 @@ export const movieApi = {
 
     const activeEngines = overrideEngines || settings.activeEngines || [settings.activeEngine || 'tvmaze'];
 
-    try {
-      const searchPromises: Promise<MovieMetadata[]>[] = [];
-
-      if (activeEngines.includes('tmdb') && settings.tmdbApiKey) {
-        searchPromises.push(this.searchTMDB(trimmed, settings.tmdbApiKey).catch(err => {
-          console.error('TMDB search failed:', err);
-          return [];
-        }));
-      }
-
-      if (activeEngines.includes('omdb') && settings.omdbApiKey) {
-        searchPromises.push(this.searchOMDb(trimmed, settings.omdbApiKey).catch(err => {
-          console.error('OMDb search failed:', err);
-          return [];
-        }));
-      }
-
-      if (activeEngines.includes('tvmaze')) {
-        searchPromises.push(this.searchTVMaze(trimmed).catch(err => {
-          console.error('TVMaze search failed:', err);
-          return [];
-        }));
-      }
-
-      const resultsList = await Promise.all(searchPromises);
-      const apiResults = resultsList.flat();
-
-      const titles = new Set(apiResults.map(m => m.title.toLowerCase()));
-      const uniqueLocal = localMatches.filter(m => !titles.has(m.title.toLowerCase()));
-
-      return [...apiResults, ...uniqueLocal];
-    } catch (error) {
-      console.warn('Live search failed or offline. Falling back to local offline search database.', error);
-      return localMatches;
+    const searchPromises: Promise<MovieMetadata[]>[] = [];
+    if (activeEngines.includes('tmdb') && settings.tmdbApiKey) {
+      searchPromises.push(this.searchTMDB(trimmed, settings.tmdbApiKey, signal));
     }
+    if (activeEngines.includes('omdb') && settings.omdbApiKey) {
+      searchPromises.push(this.searchOMDb(trimmed, settings.omdbApiKey, signal));
+    }
+    if (activeEngines.includes('tvmaze')) {
+      searchPromises.push(this.searchTVMaze(trimmed, signal));
+    }
+
+    const settled = await Promise.allSettled(searchPromises);
+    signal?.throwIfAborted();
+    const successful = settled.filter((result) => result.status === 'fulfilled');
+    if (!successful.length && !localMatches.length) {
+      throw new Error('No search provider could complete the request.');
+    }
+    const apiResults = successful.flatMap((result) => result.value);
+    const titles = new Set(apiResults.map((movie) => movie.title.toLowerCase()));
+    return [...apiResults, ...localMatches.filter((movie) => !titles.has(movie.title.toLowerCase()))];
   },
 
   // Fetch full details (direct detail view for API items)
@@ -212,30 +235,23 @@ export const movieApi = {
     }
 
     try {
-      if (source === 'tmdb' && settings.tmdbApiKey) {
-        return await this.getTMDBDetails(id, settings.tmdbApiKey);
-      } else if (source === 'omdb' && settings.omdbApiKey) {
-        return await this.getOMDbDetails(id, settings.omdbApiKey);
-      } else {
-        // TVMaze
-        return await this.getTVMazeDetails(id);
-      }
+      if (source === 'tmdb') return settings.tmdbApiKey ? await this.getTMDBDetails(id, settings.tmdbApiKey) : null;
+      if (source === 'omdb') return settings.omdbApiKey ? await this.getOMDbDetails(id, settings.omdbApiKey) : null;
+      return await this.getTVMazeDetails(id);
     } catch (e) {
       console.error('Failed to fetch live show details', e);
-      // Fail back to local search matches
-      const localFallback = CURATED_LOCAL_MOVIES.find(m => id.includes(m.title.toLowerCase()));
-      return localFallback || null;
+      return null;
     }
   },
 
   // TVMaze API Implementation
-  async searchTVMaze(query: string): Promise<MovieMetadata[]> {
+  async searchTVMaze(query: string, signal?: AbortSignal): Promise<MovieMetadata[]> {
     const url = `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal });
     if (!res.ok) throw new Error('TVMaze search request failed');
-    const data = await res.json();
+    const data: { show: TVMazeShow }[] = await res.json();
 
-    return data.map((item: any) => {
+    return data.map((item) => {
       const show = item.show;
       return {
         id: `tvmaze-${show.id}`,
@@ -251,32 +267,39 @@ export const movieApi = {
         imdbRating: show.rating?.average ? String(show.rating.average) : 'N/A',
         source: 'tvmaze' as const,
         isSeries: true,
-        seasons: 1,
-        episodes: 10,
       };
     });
   },
 
+  async getTVMazeEpisodes(id: string, signal?: AbortSignal): Promise<TVMazeEpisode[]> {
+    const rawId = encodeURIComponent(id.replace(/^tvmaze-/, ''));
+    const response = await fetch(`https://api.tvmaze.com/shows/${rawId}/episodes`, { signal });
+    if (!response.ok) throw new Error('TVMaze episode request failed');
+    const data: TVMazeEpisode[] = await response.json();
+    if (!Array.isArray(data)) throw new Error('Invalid TVMaze episode response');
+    return data.filter((episode) =>
+      Number.isSafeInteger(episode?.season) && episode.season > 0 &&
+      Number.isSafeInteger(episode.number) && episode.number > 0
+    ).map((episode) => ({ ...episode, name: episode.name || `Episode ${episode.number}` }));
+  },
+
   async getTVMazeDetails(id: string): Promise<MovieMetadata> {
-    const rawId = id.replace('tvmaze-', '');
+    const rawId = encodeURIComponent(id.replace(/^tvmaze-/, ''));
     const url = `https://api.tvmaze.com/shows/${rawId}?embed=cast`;
     const res = await fetch(url);
     if (!res.ok) throw new Error('TVMaze details request failed');
-    const show = await res.json();
+    const show: TVMazeShow = await res.json();
 
-    const actors = show._embedded?.cast?.slice(0, 5).map((c: any) => c.person.name) || [];
+    const actors = show._embedded?.cast?.slice(0, 5).map((member) => member.person.name) || [];
 
     // Fetch and count actual seasons and episodes
-    let seasonsCount = 1;
-    let episodesCount = 10;
+    let seasonsCount: number | undefined;
+    let episodesCount: number | undefined;
     try {
-      const epRes = await fetch(`https://api.tvmaze.com/shows/${rawId}/episodes`);
-      if (epRes.ok) {
-        const episodes = await epRes.json();
-        if (Array.isArray(episodes) && episodes.length > 0) {
-          episodesCount = episodes.length;
-          seasonsCount = Math.max(...episodes.map((ep: any) => ep.season || 1));
-        }
+      const episodes = await this.getTVMazeEpisodes(id);
+      if (episodes.length) {
+        episodesCount = episodes.length;
+        seasonsCount = episodes.reduce((latest, episode) => Math.max(latest, episode.season), 0);
       }
     } catch (e) {
       console.warn('Failed to dynamically fetch episodes counts in getTVMazeDetails', e);
@@ -302,13 +325,13 @@ export const movieApi = {
   },
 
   // TMDB API Implementation
-  async searchTMDB(query: string, apiKey: string): Promise<MovieMetadata[]> {
+  async searchTMDB(query: string, apiKey: string, signal?: AbortSignal): Promise<MovieMetadata[]> {
     const url = `https://api.themoviedb.org/3/search/movie?api_key=${apiKey}&query=${encodeURIComponent(query)}&language=en-US&page=1`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal });
     if (!res.ok) throw new Error('TMDB search request failed');
-    const data = await res.json();
+    const data: { results: TmdbMovie[] } = await res.json();
 
-    return data.results.map((movie: any) => ({
+    return data.results.map((movie) => ({
       id: `tmdb-${movie.id}`,
       title: movie.title,
       year: movie.release_date ? movie.release_date.split('-')[0] : 'N/A',
@@ -330,12 +353,12 @@ export const movieApi = {
     const detailUrl = `https://api.themoviedb.org/3/movie/${rawId}?api_key=${apiKey}&append_to_response=credits&language=en-US`;
     const res = await fetch(detailUrl);
     if (!res.ok) throw new Error('TMDB details request failed');
-    const movie = await res.json();
+    const movie: TmdbMovie = await res.json();
 
-    const directorObj = movie.credits?.crew?.find((c: any) => c.job === 'Director');
+    const directorObj = movie.credits?.crew?.find((member) => member.job === 'Director');
     const director = directorObj ? directorObj.name : 'Unknown';
-    const actors = movie.credits?.cast?.slice(0, 5).map((c: any) => c.name) || [];
-    const genre = movie.genres?.map((g: any) => g.name) || [];
+    const actors = movie.credits?.cast?.slice(0, 5).map((member) => member.name) || [];
+    const genre = movie.genres?.map((genre) => genre.name) || [];
 
     return {
       id: `tmdb-${movie.id}`,
@@ -354,15 +377,15 @@ export const movieApi = {
   },
 
   // OMDb API Implementation
-  async searchOMDb(query: string, apiKey: string): Promise<MovieMetadata[]> {
+  async searchOMDb(query: string, apiKey: string, signal?: AbortSignal): Promise<MovieMetadata[]> {
     const url = `https://www.omdbapi.com/?apikey=${apiKey}&s=${encodeURIComponent(query)}&type=movie`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal });
     if (!res.ok) throw new Error('OMDb search request failed');
-    const data = await res.json();
+    const data: { Response: 'False' } | { Response: 'True'; Search: OmdbSearchItem[] } = await res.json();
 
     if (data.Response === 'False') return [];
 
-    return data.Search.map((movie: any) => ({
+    return data.Search.map((movie) => ({
       id: `omdb-${movie.imdbID}`,
       title: movie.Title,
       year: movie.Year,

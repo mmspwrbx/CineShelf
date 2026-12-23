@@ -1,7 +1,8 @@
-import type { LibraryMovie, ApiSettings } from '../types';
+import type { ApiSettings, LibraryMovie, MovieMetadata } from '../types';
 
 const MOVIES_KEY = 'cineshelf_library_movies';
 const SETTINGS_KEY = 'cineshelf_library_settings';
+const VIEW_MODE_KEY = 'cineshelf_view_mode';
 
 const DEFAULT_SETTINGS: ApiSettings = {
   tmdbApiKey: '',
@@ -11,119 +12,149 @@ const DEFAULT_SETTINGS: ApiSettings = {
   language: 'en',
 };
 
+const asRecord = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+
+const asString = (value: unknown, fallback = '') =>
+  typeof value === 'string' ? value : fallback;
+
+const asStrings = (value: unknown, fallback: string[] = []) =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : fallback;
+
+const asCount = (value: unknown) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+
+const isRating = (value: unknown): value is number =>
+  typeof value === 'number' && value >= 0 && value <= 10;
+
+const isEngine = (value: unknown): value is ApiSettings['activeEngine'] =>
+  value === 'tvmaze' || value === 'tmdb' || value === 'omdb';
+
+function readMovie(value: unknown): LibraryMovie | undefined {
+  const movie = asRecord(value);
+  const metadata = asRecord(movie.metadata);
+  const review = asRecord(movie.review);
+  const id = asString(movie.id);
+  const title = asString(metadata.title);
+  if (!id.trim() || !title.trim()) return undefined;
+
+  const source: MovieMetadata['source'] = isEngine(metadata.source) ? metadata.source : 'local';
+  const status = movie.status === 'watching' || movie.status === 'plan-to-watch' ? movie.status : 'watched';
+  const episodeRatings: Record<string, number> = {};
+  for (const [key, rating] of Object.entries(asRecord(review.episodeRatings))) {
+    if (/^S\d+E\d+$/.test(key) && isRating(rating)) episodeRatings[key] = rating;
+  }
+
+  return {
+    id,
+    metadata: {
+      id: asString(metadata.id) || id,
+      title,
+      year: asString(metadata.year, 'N/A'),
+      released: asString(metadata.released, 'N/A'),
+      runtime: asString(metadata.runtime, 'N/A'),
+      genre: asStrings(metadata.genre, ['N/A']),
+      director: asString(metadata.director, 'Unknown'),
+      actors: asStrings(metadata.actors),
+      plot: asString(metadata.plot),
+      poster: asString(metadata.poster),
+      imdbRating: asString(metadata.imdbRating, 'N/A'),
+      source,
+      isSeries: metadata.isSeries === true || source === 'tvmaze',
+      seasons: asCount(metadata.seasons),
+      episodes: asCount(metadata.episodes),
+    },
+    review: {
+      rating: isRating(review.rating) ? review.rating : 0,
+      reviewText: asString(review.reviewText),
+      watchDate: asString(review.watchDate, new Date().toISOString().slice(0, 10)),
+      watchCount: asCount(review.watchCount) ?? (status === 'watched' ? 1 : 0),
+      favorite: review.favorite === true,
+      notes: asString(review.notes),
+      seasonsWatched: asCount(review.seasonsWatched),
+      episodesWatched: asCount(review.episodesWatched),
+      episodeRatings,
+    },
+    status,
+    tags: asStrings(movie.tags),
+  };
+}
+
 export const storage = {
-  // Load movies from LocalStorage
   getMovies(): LibraryMovie[] {
     try {
       const data = localStorage.getItem(MOVIES_KEY);
-      return data ? JSON.parse(data) : [];
-    } catch (e) {
-      console.error('Failed to parse cineshelf movies from storage', e);
+      const parsed: unknown = data ? JSON.parse(data) : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed.map(readMovie).filter((movie): movie is LibraryMovie => movie !== undefined);
+    } catch (error) {
+      console.error('Failed to read the CineShelf library', error);
       return [];
     }
   },
 
-  // Save movies list
   saveMovies(movies: LibraryMovie[]): void {
-    try {
-      localStorage.setItem(MOVIES_KEY, JSON.stringify(movies));
-    } catch (e) {
-      console.error('Failed to save cineshelf movies to storage', e);
-    }
+    localStorage.setItem(MOVIES_KEY, JSON.stringify(movies));
   },
 
-  // Load api config
   getSettings(): ApiSettings {
     try {
       const data = localStorage.getItem(SETTINGS_KEY);
-      if (data) {
-        const parsed = JSON.parse(data);
-        const settings = { ...DEFAULT_SETTINGS, ...parsed };
-        if (!settings.activeEngines) {
-          settings.activeEngines = [settings.activeEngine || 'tvmaze'];
-        }
-        return settings;
-      }
-      return DEFAULT_SETTINGS;
-    } catch (e) {
+      if (!data) return DEFAULT_SETTINGS;
+      const parsed = asRecord(JSON.parse(data));
+      const activeEngine = isEngine(parsed.activeEngine) ? parsed.activeEngine : DEFAULT_SETTINGS.activeEngine;
+      const engines = Array.isArray(parsed.activeEngines) ? parsed.activeEngines.filter(isEngine) : [];
+      return {
+        tmdbApiKey: asString(parsed.tmdbApiKey),
+        omdbApiKey: asString(parsed.omdbApiKey),
+        activeEngine,
+        activeEngines: engines.length ? [...new Set(engines)] : [activeEngine],
+        language: parsed.language === 'ru' ? 'ru' : 'en',
+      };
+    } catch {
       return DEFAULT_SETTINGS;
     }
   },
 
-  // Save api config
   saveSettings(settings: ApiSettings): void {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  },
+
+  getViewMode(): 'grid' | 'dvd' {
     try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-    } catch (e) {
-      console.error('Failed to save cineshelf settings to storage', e);
+      return localStorage.getItem(VIEW_MODE_KEY) === 'dvd' ? 'dvd' : 'grid';
+    } catch {
+      return 'grid';
     }
   },
 
-  // Export database as JSON file string
+  saveViewMode(mode: 'grid' | 'dvd'): void {
+    localStorage.setItem(VIEW_MODE_KEY, mode);
+  },
+
   exportLibrary(movies: LibraryMovie[]): string {
-    return JSON.stringify(
-      {
-        exportedAt: new Date().toISOString(),
-        version: '1.0.0',
-        movies,
-      },
-      null,
-      2
-    );
+    return JSON.stringify({ exportedAt: new Date().toISOString(), version: '1.0.0', movies }, null, 2);
   },
 
-  // Import and validate JSON database
   importLibrary(jsonString: string): LibraryMovie[] {
-    try {
-      const parsed = JSON.parse(jsonString);
-      if (!parsed || !Array.isArray(parsed.movies)) {
-        throw new Error('Invalid backup file: movies list is missing or invalid.');
-      }
-      
-      // Perform simple integrity validations
-      const validated: LibraryMovie[] = parsed.movies.map((m: any, idx: number) => {
-        if (!m.id || !m.metadata || !m.metadata.title) {
-          throw new Error(`Movie object at index ${idx} is missing essential data.`);
-        }
-        
-        return {
-          id: m.id,
-          metadata: {
-            id: m.metadata.id || m.id,
-            title: m.metadata.title,
-            year: m.metadata.year || 'N/A',
-            released: m.metadata.released || 'N/A',
-            runtime: m.metadata.runtime || 'N/A',
-            genre: Array.isArray(m.metadata.genre) ? m.metadata.genre : ['N/A'],
-            director: m.metadata.director || 'Unknown',
-            actors: Array.isArray(m.metadata.actors) ? m.metadata.actors : [],
-            plot: m.metadata.plot || '',
-            poster: m.metadata.poster || '',
-            imdbRating: m.metadata.imdbRating || 'N/A',
-            source: m.metadata.source || 'local',
-            isSeries: !!m.metadata.isSeries,
-            seasons: typeof m.metadata.seasons === 'number' ? m.metadata.seasons : undefined,
-            episodes: typeof m.metadata.episodes === 'number' ? m.metadata.episodes : undefined,
-          },
-          review: {
-            rating: typeof m.review?.rating === 'number' ? m.review.rating : 0,
-            reviewText: m.review?.reviewText || '',
-            watchDate: m.review?.watchDate || new Date().toISOString().split('T')[0],
-            watchCount: typeof m.review?.watchCount === 'number' ? m.review.watchCount : 1,
-            favorite: !!m.review?.favorite,
-            notes: m.review?.notes || '',
-            seasonsWatched: typeof m.review?.seasonsWatched === 'number' ? m.review.seasonsWatched : undefined,
-            episodesWatched: typeof m.review?.episodesWatched === 'number' ? m.review.episodesWatched : undefined,
-            episodeRatings: typeof m.review?.episodeRatings === 'object' && m.review.episodeRatings !== null ? m.review.episodeRatings : {},
-          },
-          status: ['watched', 'watching', 'plan-to-watch'].includes(m.status) ? m.status : 'watched',
-          tags: Array.isArray(m.tags) ? m.tags : [],
-        };
-      });
-
-      return validated;
-    } catch (e) {
-      throw new Error(e instanceof Error ? e.message : 'Failed to parse file.');
+    const { movies } = asRecord(JSON.parse(jsonString));
+    if (!Array.isArray(movies)) {
+      throw new Error('Invalid backup file: movies list is missing or invalid.');
     }
-  }
+
+    const ids = new Set<string>();
+    const metadataIds = new Set<string>();
+    return movies.map((value, index) => {
+      const movie = readMovie(value);
+      if (!movie) throw new Error(`Movie ${index + 1} is missing a valid ID or title.`);
+      if (ids.has(movie.id) || metadataIds.has(movie.metadata.id)) {
+        throw new Error(`Movie ${index + 1} has a duplicate ID.`);
+      }
+      ids.add(movie.id);
+      metadataIds.add(movie.metadata.id);
+      return movie;
+    });
+  },
 };

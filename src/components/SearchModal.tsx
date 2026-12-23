@@ -46,27 +46,35 @@ export const SearchModal: React.FC<SearchModalProps> = ({
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
     const delayDebounceFn = setTimeout(async () => {
       const trimmed = query.trim();
       if (!trimmed) {
         setResults([]);
+        setError('');
+        setLoading(false);
         return;
       }
 
       setLoading(true);
       setError('');
       try {
-        const apiResults = await movieApi.searchMovies(trimmed, settings, activeEngines);
-        setResults(apiResults);
+        const apiResults = await movieApi.searchMovies(trimmed, settings, activeEngines, controller.signal);
+        if (!controller.signal.aborted) setResults(apiResults);
       } catch (err) {
-        setError('Failed to fetch search results. Check connection or api keys.');
-        console.error(err);
+        if (!controller.signal.aborted) {
+          setError(t('searchRequestError', settings.language));
+          console.error(err);
+        }
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     }, 500);
 
-    return () => clearTimeout(delayDebounceFn);
+    return () => {
+      clearTimeout(delayDebounceFn);
+      controller.abort();
+    };
   }, [query, settings, activeEngines]);
 
   const isAlreadyInLibrary = (apiId: string) => {

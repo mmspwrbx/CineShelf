@@ -157,19 +157,19 @@ export const DashboardStats: React.FC<DashboardStatsProps> = ({ movies, language
             
             <div className="space-y-4 text-xs font-mono uppercase text-gray-300">
               <div className="flex justify-between items-center py-1 border-b border-white/5">
-                <span>{t('tabWatched', language).replace(/[\[\]]/g, '')}</span>
+                <span>{t('tabWatched', language).slice(1, -1)}</span>
                 <span className="font-bold text-white border border-white/20 px-2 py-0.5 rounded-none bg-black">
                   {watchedCount}
                 </span>
               </div>
               <div className="flex justify-between items-center py-1 border-b border-white/5">
-                <span>{t('tabWatching', language).replace(/[\[\]]/g, '')}</span>
+                <span>{t('tabWatching', language).slice(1, -1)}</span>
                 <span className="font-bold text-white border border-white/20 px-2 py-0.5 rounded-none bg-black">
                   {watchingCount}
                 </span>
               </div>
               <div className="flex justify-between items-center py-1">
-                <span>{t('tabPlan', language).replace(/[\[\]]/g, '')}</span>
+                <span>{t('tabPlan', language).slice(1, -1)}</span>
                 <span className="font-bold text-white border border-white/20 px-2 py-0.5 rounded-none bg-black">
                   {planCount}
                 </span>
