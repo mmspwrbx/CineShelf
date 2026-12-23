@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Plus, Film, BarChart3, Settings as SettingsIcon, AlertCircle, BookOpen } from 'lucide-react';
-import { storage } from './services/storage';
+import { resolveLibraryImport, storage, type LibraryImportMode } from './services/storage';
 import { movieApi } from './services/movieApi';
 import { createWelcomePack } from './services/welcomePack';
 import type { LibraryMovie, MovieMetadata, ApiSettings } from './types';
@@ -248,22 +248,34 @@ function App() {
   };
 
   // Import Database JSON
-  const handleImportDatabase = (importedMovies: LibraryMovie[], allowReplace = true) => {
+  const handleImportDatabase = (importedMovies: LibraryMovie[], mode: LibraryImportMode) => {
     const latestMovies = currentMovies.current;
-    if (!latestMovies.length || (allowReplace && confirm(t('mergeConfirm', settings.language)))) {
-      return handleUpdateMoviesList(importedMovies);
-    }
-    const existingIds = new Set(latestMovies.map((movie) => movie.id));
-    const existingMetadataIds = new Set(latestMovies.map((movie) => movie.metadata.id));
-    const uniqueImported = importedMovies.filter((movie) =>
-      !existingIds.has(movie.id) && !existingMetadataIds.has(movie.metadata.id)
-    );
-    return handleUpdateMoviesList([...latestMovies, ...uniqueImported]);
+    const nextMovies = resolveLibraryImport(latestMovies, importedMovies, mode);
+    return nextMovies === latestMovies || handleUpdateMoviesList(nextMovies);
   };
 
   // Reset Storage Database
   const handleResetDatabase = () => {
-    return handleUpdateMoviesList([]);
+    try {
+      storage.reset();
+    } catch (error) {
+      console.error('Failed to reset CineShelf storage', error);
+      alert(t('storageWriteError', settings.language));
+      return;
+    }
+    const emptyLibrary: LibraryMovie[] = [];
+    currentMovies.current = emptyLibrary;
+    setMovies(emptyLibrary);
+    setSettings(storage.getSettings());
+    setViewMode('grid');
+    setSearchQuery('');
+    setSelectedStatus('all');
+    setSelectedGenre('');
+    setSortBy('dateAdded');
+    setSelectedMovie(null);
+    setIsSearchOpen(false);
+    setActiveTab('library');
+    handleDragEnd();
   };
 
   // Memoize full unique genres in library
@@ -472,7 +484,7 @@ function App() {
                   </button>
 
                   <button
-                    onClick={() => handleImportDatabase(createWelcomePack(), false)}
+                    onClick={() => handleImportDatabase(createWelcomePack(), 'merge')}
                     className="stark-btn px-6 py-3 font-mono text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer rounded-none"
                   >
                     <AlertCircle className="h-4 w-4" />
@@ -530,7 +542,7 @@ function App() {
             onSaveSettings={handleSaveSettings}
             movies={movies}
             onImportMovies={handleImportDatabase}
-            onPreloadMovies={() => handleImportDatabase(createWelcomePack(), false)}
+            onPreloadMovies={() => handleImportDatabase(createWelcomePack(), 'merge')}
             onResetLibrary={handleResetDatabase}
           />
         )}

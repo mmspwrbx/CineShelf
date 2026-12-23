@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import type { ApiSettings, LibraryMovie } from '../types';
-import { storage } from '../services/storage';
+import { storage, type LibraryImportMode } from '../services/storage';
 import { Settings, Key, Download, Upload, Trash2, CheckCircle2, AlertTriangle, Play } from 'lucide-react';
 import { t } from '../services/translations';
 import type { Language } from '../services/translations';
@@ -9,9 +9,9 @@ interface SettingsPanelProps {
   settings: ApiSettings;
   onSaveSettings: (settings: ApiSettings) => boolean;
   movies: LibraryMovie[];
-  onImportMovies: (movies: LibraryMovie[]) => boolean;
+  onImportMovies: (movies: LibraryMovie[], mode: LibraryImportMode) => boolean;
   onPreloadMovies: () => boolean;
-  onResetLibrary: () => boolean;
+  onResetLibrary: () => void;
 }
 
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({
@@ -43,8 +43,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [importSuccess, setImportSuccess] = useState(false);
   const [importError, setImportError] = useState('');
+  const [readingBackup, setReadingBackup] = useState(false);
+  const [pendingImport, setPendingImport] = useState<LibraryMovie[] | null>(null);
   
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const importDialogRef = useRef<HTMLDialogElement>(null);
 
   const handleSaveConfig = (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,28 +78,34 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.currentTarget.files?.[0];
+    const dialog = importDialogRef.current;
+    if (!file || !dialog) return;
 
+    e.currentTarget.value = '';
+    setReadingBackup(true);
     setImportSuccess(false);
     setImportError('');
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      try {
-        const text = event.target?.result as string;
-        const imported = storage.importLibrary(text);
-        if (!onImportMovies(imported)) return;
-        setImportSuccess(true);
-        setImportError('');
-        setTimeout(() => setImportSuccess(false), 3000);
-      } catch (err) {
-        setImportError(err instanceof Error ? err.message : 'Invalid backup JSON file.');
+    try {
+      const text = await file.text().catch(() => { throw new Error(t('backupReadError', language)); });
+      if (!dialog.isConnected) return;
+      setPendingImport(storage.importLibrary(text));
+      dialog.showModal();
+    } catch (error) {
+      if (dialog.isConnected) {
+        setImportError(error instanceof Error ? error.message : t('backupReadError', language));
       }
-    };
-    reader.onerror = () => setImportError(t('backupReadError', language));
-    reader.readAsText(file);
-    if (fileInputRef.current) fileInputRef.current.value = '';
+    } finally {
+      if (dialog.isConnected) setReadingBackup(false);
+    }
+  };
+
+  const handleConfirmImport = (mode: LibraryImportMode) => {
+    if (!pendingImport || !onImportMovies(pendingImport, mode)) return;
+    importDialogRef.current?.close();
+    setImportSuccess(true);
+    setTimeout(() => setImportSuccess(false), 3000);
   };
 
   const handlePreloadWelcomePack = () => {
@@ -299,9 +308,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </button>
 
           {/* Import */}
-          <div
+          <button
+            type="button"
+            disabled={readingBackup}
             onClick={() => fileInputRef.current?.click()}
-            className="flex items-center justify-center gap-4 p-5 rounded-none border border-white/10 bg-black hover:bg-white hover:text-black active:scale-98 transition-all group cursor-pointer"
+            className="flex items-center justify-center gap-4 p-5 rounded-none border border-white/10 bg-black hover:bg-white hover:text-black active:scale-98 transition-all group cursor-pointer text-left disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Upload className="h-5 w-5 text-white group-hover:text-black" />
             <div>
@@ -310,15 +321,43 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 {t('dbImportSub', language)}
               </span>
             </div>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".json"
-              onChange={handleImportFile}
-              className="hidden"
-            />
-          </div>
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json"
+            onChange={handleImportFile}
+            className="hidden"
+          />
         </div>
+
+        <dialog
+          ref={importDialogRef}
+          aria-labelledby="library-import-title"
+          aria-describedby="library-import-description"
+          onClose={() => setPendingImport(null)}
+          className="stark-panel m-auto w-11/12 max-w-lg p-6 rounded-none bg-black text-white backdrop:bg-black/90"
+        >
+          <div className="space-y-4">
+            <h4 id="library-import-title" className="text-sm font-bold font-mono uppercase tracking-widest">
+              {t('dbImportBtn', language)}
+            </h4>
+            <p id="library-import-description" className="text-xs text-gray-400">
+              {t('dbImportChoice', language)}
+            </p>
+            <div className="flex flex-wrap gap-2 font-mono text-xs font-bold uppercase">
+              <button type="button" className="stark-btn px-4 py-2" onClick={() => importDialogRef.current?.close()}>
+                {t('dbImportCancel', language)}
+              </button>
+              <button type="button" className="stark-btn-filled px-4 py-2" onClick={() => handleConfirmImport('merge')}>
+                {t('dbImportMerge', language)}
+              </button>
+              <button type="button" className="stark-btn-danger px-4 py-2" onClick={() => handleConfirmImport('replace')}>
+                {t('dbImportReplace', language)}
+              </button>
+            </div>
+          </div>
+        </dialog>
 
         {importSuccess && (
           <div className="flex items-center gap-2 border border-white text-white p-3.5 rounded-none text-xs font-mono uppercase font-bold">
@@ -371,10 +410,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           <button
             type="button"
             onClick={() => {
-              if (confirm(t('factoryResetConfirm', language)) && onResetLibrary()) {
-                setSaveSuccess(true);
-                setTimeout(() => setSaveSuccess(false), 3000);
-              }
+              if (confirm(t('factoryResetConfirm', language))) onResetLibrary();
             }}
             className="flex items-center gap-1.5 px-4 py-2.5 stark-btn-danger rounded-none font-bold uppercase text-[10px] tracking-wider transition-all shrink-0 cursor-pointer"
           >

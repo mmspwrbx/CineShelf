@@ -4,6 +4,8 @@ const MOVIES_KEY = 'cineshelf_library_movies';
 const SETTINGS_KEY = 'cineshelf_library_settings';
 const VIEW_MODE_KEY = 'cineshelf_view_mode';
 
+export type LibraryImportMode = 'merge' | 'replace';
+
 const DEFAULT_SETTINGS: ApiSettings = {
   tmdbApiKey: '',
   omdbApiKey: '',
@@ -82,6 +84,21 @@ function readMovie(value: unknown): LibraryMovie | undefined {
   };
 }
 
+export function resolveLibraryImport(
+  currentMovies: LibraryMovie[],
+  importedMovies: LibraryMovie[],
+  mode: LibraryImportMode,
+): LibraryMovie[] {
+  if (mode === 'replace') return importedMovies;
+
+  const ids = new Set(currentMovies.map((movie) => movie.id));
+  const metadataIds = new Set(currentMovies.map((movie) => movie.metadata.id));
+  const newMovies = importedMovies.filter((movie) =>
+    !ids.has(movie.id) && !metadataIds.has(movie.metadata.id)
+  );
+  return newMovies.length ? [...currentMovies, ...newMovies] : currentMovies;
+}
+
 export const storage = {
   getMovies(): LibraryMovie[] {
     try {
@@ -132,6 +149,26 @@ export const storage = {
 
   saveViewMode(mode: 'grid' | 'dvd'): void {
     localStorage.setItem(VIEW_MODE_KEY, mode);
+  },
+
+  reset(): void {
+    const store = localStorage;
+    const keys = [SETTINGS_KEY, VIEW_MODE_KEY, MOVIES_KEY];
+    const removed: [string, string][] = [];
+    try {
+      for (const key of keys) {
+        const value = store.getItem(key);
+        if (value !== null) {
+          store.removeItem(key);
+          removed.push([key, value]);
+        }
+      }
+    } catch (error) {
+      for (const [key, value] of removed) {
+        store.setItem(key, value);
+      }
+      throw error;
+    }
   },
 
   exportLibrary(movies: LibraryMovie[]): string {

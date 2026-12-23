@@ -101,15 +101,15 @@ export const SearchModal: React.FC<SearchModalProps> = ({
 
   const handleAdd = async (meta: MovieMetadata, status: 'watched' | 'watching' | 'plan-to-watch') => {
     setAddingId(meta.id);
+    let movie = meta;
     try {
-      const detailedMeta = await movieApi.getMovieDetails(meta.id, meta.source, settings);
-      onAddMovie(detailedMeta || meta, status);
+      movie = await movieApi.getMovieDetails(meta.id, meta.source, settings) ?? meta;
     } catch (e) {
       console.warn('Could not fetch detailed show metadata, adding simple version instead.', e);
-      onAddMovie(meta, status);
-    } finally {
-      setAddingId(null);
     }
+    if (!searchInputRef.current) return;
+    setAddingId(null);
+    onAddMovie(movie, status);
   };
 
   return (
